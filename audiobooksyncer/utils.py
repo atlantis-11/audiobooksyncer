@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+import tempfile
 from functools import wraps
 from pathlib import Path
 from typing import Callable, TypeVar
@@ -72,7 +73,7 @@ def get_audio_files(dir_path):
     return sorted([p for p in Path(dir_path).iterdir() if p.is_file() and is_audio(p)])
 
 
-def split_audio_file(file_path, max_duration_minutes, output_dir):
+def split_audio_file(file_path, max_duration_minutes, output_dir, show_progress=True):
     """Split audio file into multiple smaller files."""
     file_path = Path(file_path)
 
@@ -86,7 +87,7 @@ def split_audio_file(file_path, max_duration_minutes, output_dir):
 
     output_files = []
 
-    for i in tqdm(range(parts)):
+    for i in tqdm(range(parts), disable=not show_progress):
         start = i * part_duration
         output_file = Path(output_dir) / Path(
             f'{file_path.stem}_part{i + 1:02}{file_path.suffix}'
@@ -99,3 +100,28 @@ def split_audio_file(file_path, max_duration_minutes, output_dir):
         output_files.append(output_file)
 
     return output_files
+
+
+def concat_audio_files(audio_files, output_file):
+    """Concatenate a list of audio files into a single output file."""
+    output_file = Path(output_file)
+    audio_files = [Path(f) for f in audio_files]
+
+    # FFmpeg's concat demuxer requires a text file listing the inputs
+    with tempfile.NamedTemporaryFile(
+        mode='w', suffix='.txt', delete=False, encoding='utf-8'
+    ) as f:
+        for file_path in audio_files:
+            f.write(f"file '{file_path.resolve()}'\n")
+        temp_list_path = f.name
+
+    try:
+        (
+            ffmpeg.input(temp_list_path, format='concat', safe=0)
+            .output(str(output_file), c='copy')
+            .run(quiet=True)
+        )
+    finally:
+        Path(temp_list_path).unlink(missing_ok=True)
+
+    return output_file

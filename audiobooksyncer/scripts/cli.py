@@ -12,6 +12,8 @@ from ..core.texts_aligner import align_texts
 from ..pathstore import PathStore
 from ..utils import (
     cache,
+    concat_audio_files,
+    get_audio_duration,
     get_audio_files,
     hash_files,
     is_text_plain,
@@ -27,6 +29,94 @@ def _ask_to_continue(skip_confirmation):
         return
     if not click.confirm('Done. Continue?', default=True):
         exit(0)
+
+
+# if a file in a dir is shorter than this,
+# it would be concatenated with other files
+DIR_AUDIO_FILE_MIN_DURATION = 10 * 60
+
+
+def concat_shorter_audio_files(audio_files, tmp_dir):
+    audio_durations = {af: get_audio_duration(af) for af in audio_files}
+
+    audio_files_to_concat = []
+
+    for af, duration in audio_durations.items():
+        if (
+            len(audio_files_to_concat) == 0
+            or audio_files_to_concat[-1]['duration'] >= DIR_AUDIO_FILE_MIN_DURATION
+        ):
+            audio_files_to_concat.append({'files': [af], 'duration': duration})
+        else:
+            audio_files_to_concat[-1]['files'].append(af)
+            audio_files_to_concat[-1]['duration'] += duration
+
+    if (
+        len(audio_files_to_concat) > 1
+        and audio_files_to_concat[-1]['duration'] < DIR_AUDIO_FILE_MIN_DURATION
+    ):
+        audio_files_to_concat[-2]['files'].extend(audio_files_to_concat[-1]['files'])
+        audio_files_to_concat[-2]['duration'] += audio_files_to_concat[-1]['duration']
+        del audio_files_to_concat[-1]
+
+    for af in audio_files_to_concat:
+        if len(af['files']) > 1:
+            print(
+                f'Note: some audio files are shorter than the set minimum ({DIR_AUDIO_FILE_MIN_DURATION}s), '
+                'and will be concatenated'
+            )
+            break
+
+    output_audio_files = []
+
+    for af in audio_files_to_concat:
+        first_file = af['files'][0]
+
+        if len(af['files']) == 1:
+            output_audio_files.append(first_file)
+        else:
+            output_audio_files.append(
+                concat_audio_files(
+                    af['files'],
+                    Path(tmp_dir.name)
+                    / f'{first_file.stem} - Extended{first_file.suffix}',
+                )
+            )
+
+    return output_audio_files
+
+
+def split_longer_files(audio_files, audio_file_max_duration_minutes, tmp_dir):
+    audio_durations = {af: get_audio_duration(af) for af in audio_files}
+
+    output_audio_files = []
+
+    if audio_file_max_duration_minutes > 0:
+        for af, duration in audio_durations.items():
+            if duration > audio_file_max_duration_minutes * 60:
+                print(
+                    f'Note: some audio files are longer than the set maxium ({audio_file_max_duration_minutes}m), '
+                    'and will be split. To disable, use `--audio-file-max-duration-minutes=0`'
+                )
+                break
+
+    for af, duration in audio_durations.items():
+        if (
+            duration <= audio_file_max_duration_minutes * 60
+            or audio_file_max_duration_minutes <= 0
+        ):
+            output_audio_files.append(af)
+        else:
+            output_audio_files.extend(
+                split_audio_file(
+                    af,
+                    audio_file_max_duration_minutes,
+                    tmp_dir.name,
+                    show_progress=False,
+                )
+            )
+
+    return output_audio_files
 
 
 @click.command()
@@ -71,17 +161,24 @@ def main(
         print(f'{tgt_path} is not plain text')
         exit(1)
 
+    tmp_dir = tempfile.TemporaryDirectory()
+
     if audio_path.is_dir():
         audio_files = get_audio_files(audio_path)
 
         if len(audio_files) == 0:
             print(f'No audio files in {audio_path} directory')
             exit(1)
+
+        audio_files = concat_shorter_audio_files(audio_files, tmp_dir)
+        audio_files = split_longer_files(
+            audio_files, audio_file_max_duration_minutes, tmp_dir
+        )
     elif audio_file_max_duration_minutes > 0:
         print(
-            'A single audio file provided, splitting it into multiple files. To disable, use `--audio-file-max-duration-minutes=0`'
+            'A single audio file provided, splitting it into multiple files. '
+            'To disable, use `--audio-file-max-duration-minutes=0`'
         )
-        tmp_dir = tempfile.TemporaryDirectory()
         audio_files = split_audio_file(
             audio_path, audio_file_max_duration_minutes, tmp_dir.name
         )
