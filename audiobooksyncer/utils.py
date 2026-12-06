@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+import os
 import tempfile
 from functools import wraps
 from pathlib import Path
@@ -71,6 +72,47 @@ def is_audio(file_path):
 
 def get_audio_files(dir_path):
     return sorted([p for p in Path(dir_path).iterdir() if p.is_file() and is_audio(p)])
+
+
+def has_inaccurate_duration(file_path, tolerance=0.1):
+    """Check whether an MP3's reported duration differs from its real one.
+
+    Usually caused by a missing Xing/Info/VBRI header, in which case ffprobe
+    estimates the duration from the nominal bitrate (off by seconds when e.g.
+    the encoder never sets the padding bit, or by minutes for VBR), or by an
+    outdated header (e.g. a truncated file), so per-file durations won't add up.
+    The real duration is computed from the frame count (demux only, no decode).
+    """
+    if Path(file_path).suffix.lower() != '.mp3':
+        return False
+
+    probe = ffmpeg.probe(str(file_path), select_streams='a:0', count_packets=None)
+    # skip non-MP3 audio in .mp3 files (e.g. AAC or MP2),
+    # the frame size below doesn't apply to it
+    if not probe['streams'] or probe['streams'][0]['codec_name'] != 'mp3':
+        return False
+
+    stream = probe['streams'][0]
+    sample_rate = int(stream['sample_rate'])
+    # MPEG-1 Layer III frames have 1152 samples, MPEG-2/2.5 have 576
+    samples_per_frame = 1152 if sample_rate >= 32000 else 576
+    real_duration = int(stream['nb_read_packets']) * samples_per_frame / sample_rate
+
+    return abs(float(probe['format']['duration']) - real_duration) > tolerance
+
+
+def add_duration_header(file_path):
+    """Losslessly remux an MP3 in-place so ffmpeg writes a Xing/Info header."""
+    file_path = Path(file_path)
+    tmp_path = file_path.with_name(f'.{file_path.name}.fixing')
+
+    try:
+        ffmpeg.input(str(file_path)).output(
+            str(tmp_path), map='0', c='copy', f='mp3', id3v2_version=3
+        ).run(quiet=True, overwrite_output=True)
+        os.replace(tmp_path, file_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def split_audio_file(file_path, max_duration_minutes, output_dir, show_progress=True):

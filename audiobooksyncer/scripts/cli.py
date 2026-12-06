@@ -11,10 +11,12 @@ from ..core.text_audio_aligner import align_text_with_audio
 from ..core.texts_aligner import align_texts
 from ..pathstore import PathStore
 from ..utils import (
+    add_duration_header,
     cache,
     concat_audio_files,
     get_audio_duration,
     get_audio_files,
+    has_inaccurate_duration,
     hash_files,
     is_text_plain,
     save_to_json,
@@ -29,6 +31,36 @@ def _ask_to_continue(skip_confirmation):
         return
     if not click.confirm('Done. Continue?', default=True):
         exit(0)
+
+
+def fix_inaccurate_durations(audio_files):
+    bad_files = [af for af in audio_files if has_inaccurate_duration(af)]
+
+    if not bad_files:
+        return
+
+    print(
+        f'Warning: {len(bad_files)} MP3 file(s) report a duration that does not match '
+        'their actual length (usually a missing or outdated Xing/Info header), '
+        'so the timings would drift:'
+    )
+    for af in bad_files:
+        print(f'  {af.name}')
+
+    # always ask, even with --yes, since this modifies the user's original files
+    if not click.confirm(
+        'Fix them in-place? (lossless remux, audio is not re-encoded)', default=True
+    ):
+        print(
+            'Aborting. To fix a file manually, run:\n'
+            '  ffmpeg -i in.mp3 -map 0 -c copy -id3v2_version 3 out.mp3'
+        )
+        exit(1)
+
+    for af in bad_files:
+        print(f'Fixing {af.name}')
+        add_duration_header(af)
+    print()
 
 
 # if a file in a dir is shorter than this,
@@ -162,6 +194,11 @@ def main(
         exit(1)
 
     tmp_dir = tempfile.TemporaryDirectory()
+
+    # must run before any get_audio_duration() call (it's cached) and hash_files()
+    fix_inaccurate_durations(
+        get_audio_files(audio_path) if audio_path.is_dir() else [audio_path]
+    )
 
     if audio_path.is_dir():
         audio_files = get_audio_files(audio_path)
